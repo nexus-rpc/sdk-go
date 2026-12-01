@@ -350,3 +350,65 @@ func (r *inputRecorder) Start(ctx context.Context, input any, options StartOpera
 	*r.inputs = append(*r.inputs, input)
 	return r.OperationHandler.Start(ctx, input, options)
 }
+
+type dynamicHandlerRecorder struct {
+	OperationHandler[any, any]
+	selected *[]OperationHandler[*LazyValue, any]
+}
+
+func (r *dynamicHandlerRecorder) record(ctx context.Context) {
+	handler, _ := ExtractDynamicHandler(ctx)
+	*r.selected = append(*r.selected, handler)
+}
+
+func (r *dynamicHandlerRecorder) Start(ctx context.Context, input any, options StartOperationOptions) (HandlerStartOperationResult[any], error) {
+	r.record(ctx)
+	return r.OperationHandler.Start(ctx, input, options)
+}
+
+func (r *dynamicHandlerRecorder) Cancel(ctx context.Context, token string, options CancelOperationOptions) error {
+	r.record(ctx)
+	return r.OperationHandler.Cancel(ctx, token, options)
+}
+
+// TestExtractDynamicHandler checks that middleware can read the dynamic handler only when the registry selected it.
+func TestExtractDynamicHandler(t *testing.T) {
+	service := NewService("tools")
+	dynamic := &dynamicEcho{}
+	require.NoError(t, service.RegisterDynamic(dynamic))
+	service.MustRegister(&namedCancelOperation{})
+	registry := NewServiceRegistry()
+	registry.MustRegister(service)
+	var selected []OperationHandler[*LazyValue, any]
+	registry.Use(func(ctx context.Context, next OperationHandler[any, any]) (OperationHandler[any, any], error) {
+		return &dynamicHandlerRecorder{OperationHandler: next, selected: &selected}, nil
+	})
+	handler, err := registry.NewHandler()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name      string
+		operation string
+		// nested passes a context that already holds the dynamic handler, as in a call from a dynamic handler.
+		nested bool
+		want   OperationHandler[*LazyValue, any]
+	}{
+		{name: "dynamic", operation: "echo", want: dynamic},
+		{name: "named", operation: "named"},
+		{name: "nested dynamic", operation: "echo", nested: true, want: dynamic},
+		{name: "nested named", operation: "named", nested: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected = nil
+			ctx := WithHandlerContext(context.Background(), HandlerInfo{Service: "tools", Operation: tc.operation})
+			if tc.nested {
+				ctx = withDynamicHandler(ctx, &dynamicOperation{OperationHandler: dynamic})
+			}
+			_, err := handler.StartOperation(ctx, "tools", tc.operation, lv(t, 1), StartOperationOptions{})
+			require.NoError(t, err)
+			require.NoError(t, handler.CancelOperation(ctx, "tools", tc.operation, "token", CancelOperationOptions{}))
+			require.Equal(t, []OperationHandler[*LazyValue, any]{tc.want, tc.want}, selected)
+		})
+	}
+	_, ok := ExtractDynamicHandler(context.Background())
+	require.False(t, ok)
+}

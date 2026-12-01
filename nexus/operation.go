@@ -220,6 +220,38 @@ type dynamicOperation struct {
 	operationReference[*LazyValue, any]
 }
 
+type dynamicHandlerKeyType struct{}
+
+var dynamicHandlerKey = dynamicHandlerKeyType{}
+
+// ExtractDynamicHandler returns the handler registered with [Service.RegisterDynamic] when it was selected for the
+// current request. It returns false when a named operation was selected. Middleware and handlers can call it.
+//
+// NOTE: Experimental
+func ExtractDynamicHandler(ctx context.Context) (OperationHandler[*LazyValue, any], bool) {
+	handler, ok := ctx.Value(dynamicHandlerKey).(OperationHandler[*LazyValue, any])
+	return handler, ok
+}
+
+func withDynamicHandler(ctx context.Context, op RegisterableOperation) context.Context {
+	if dynamic, ok := op.(*dynamicOperation); ok {
+		return context.WithValue(ctx, dynamicHandlerKey, dynamic.OperationHandler)
+	}
+
+	// This guard is to prevent the following case:
+	// 1. ctx was initially used on an operation that dispatches the dynamic handler
+	// 2. ctx then is reused (and the dynamicHandlerKey is now non-nil)
+	// 3. now we dispatched to a named operation.
+	// This would cause a situation where ctx has dynamicHandlerKey set from the initial
+	// use in step 1, but now that we're in step 3, the operation was dispatched using
+	// a named handler. In this case, we need to clear the dynamicHandlerKey so that
+	// ExtractDynamicHandler returns `nil` since it wasn't selected.
+	if ctx.Value(dynamicHandlerKey) != nil {
+		return context.WithValue(ctx, dynamicHandlerKey, nil)
+	}
+	return ctx
+}
+
 // MiddlewareFunc is a function which receives an OperationHandler and returns another OperationHandler.
 // If the middleware wants to stop the chain before any handler is called, it can return an error.
 //
@@ -334,6 +366,7 @@ func (r *registryHandler) CancelOperation(ctx context.Context, service, operatio
 	if err != nil {
 		return err
 	}
+	ctx = withDynamicHandler(ctx, op)
 	handler, err := r.wrapHandler(ctx, &rootOperationHandler{h: op})
 	if err != nil {
 		return err
@@ -347,6 +380,7 @@ func (r *registryHandler) StartOperation(ctx context.Context, service, operation
 	if err != nil {
 		return nil, err
 	}
+	ctx = withDynamicHandler(ctx, op)
 	var value any
 	handler, err := r.wrapHandler(ctx, &rootOperationHandler{h: op})
 	if err != nil {

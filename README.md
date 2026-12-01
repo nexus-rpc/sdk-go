@@ -113,6 +113,7 @@ if err := service.RegisterDynamic(&myDynamicOperation{}); err != nil {
 ```
 
 Middleware applies to dynamic handlers as it does to named Operations and receives the undecoded `*nexus.LazyValue` on start.
+Middleware can call `nexus.ExtractDynamicHandler(ctx)` to get the dynamic handler when it was selected for the request.
 
 ### Resolve an operation as failed
 
